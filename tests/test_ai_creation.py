@@ -304,10 +304,15 @@ def test_ai_disabled_returns_not_configured(client, alice, monkeypatch):
     from ai.providers.factory import get_ai_provider
     from config import settings
     main.app.dependency_overrides.pop(get_ai_provider)
+    # Independent of the developer's .env: no provider list and no legacy provider.
+    monkeypatch.setattr(settings, "AI_PROVIDERS", "")
+    monkeypatch.setattr(settings, "AI_PROVIDER", "disabled")
     monkeypatch.setattr(settings, "AI_API_KEY", None)
     response = client.post("/ai/tracker-conversations", headers=alice)
     assert response.status_code == 503 and response.json()["error_code"] == "AI_NOT_CONFIGURED"
-    assert client.get("/ai/config", headers=alice).json() == {"enabled": False, "provider": None, "model": None}
+    assert client.get("/ai/config", headers=alice).json() == {
+        "enabled": False, "provider": None, "model": None, "providers": [],
+    }
 
 
 def test_context_window_keeps_first_message_and_recent_turns(client, alice, provider, monkeypatch):

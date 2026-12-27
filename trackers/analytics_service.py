@@ -37,7 +37,10 @@ class TrackerAnalytics:
     def __init__(self, detail: TrackerDetail, today: date):
         self.detail = detail
         self.today = today
-        self.habits = [(h.id, h.name) for h in sorted(detail.habits, key=lambda h: h.position)]
+        ordered = sorted(detail.habits, key=lambda h: h.position)
+        self.habits = [(h.id, h.name) for h in ordered]
+        # Habits added mid-tracker count only from their start_day.
+        self.start_day = {h.id: h.start_day or 0 for h in ordered}
         habit_ids = {habit_id for habit_id, _ in self.habits}
 
         done_by_day: dict[int, set[int]] = {}
@@ -66,11 +69,15 @@ class TrackerAnalytics:
     def _names(self, ids) -> list[str]:
         return [name for habit_id, name in self.habits if habit_id in ids]
 
+    def _active(self, day: DayRecord) -> list[tuple[int, str]]:
+        return [(habit_id, name) for habit_id, name in self.habits if self.start_day[habit_id] <= day.index]
+
     def _missed(self, day: DayRecord) -> list[str]:
-        return [name for habit_id, name in self.habits if habit_id not in day.done]
+        return [name for habit_id, name in self._active(day) if habit_id not in day.done]
 
     def _complete(self, day: DayRecord) -> bool:
-        return bool(self.habits) and len(day.done) == len(self.habits)
+        active = self._active(day)
+        return bool(active) and all(habit_id in day.done for habit_id, _ in active)
 
     def _percent(self, done: int, total: int) -> float:
         return round(done / total * 100, 1) if total else 0.0
@@ -113,7 +120,10 @@ class TrackerAnalytics:
                 "start_date": d.start_date.isoformat(),
                 "end_date": d.end_date.isoformat(),
                 "duration_days": d.duration_days,
-                "habits": [{"habit_id": habit_id, "name": name} for habit_id, name in self.habits],
+                "habits": [
+                    {"habit_id": habit_id, "name": name, "counts_from_day": self.start_day[habit_id] + 1}
+                    for habit_id, name in self.habits
+                ],
             },
             "today": {
                 "date": self.today.isoformat(),
@@ -143,7 +153,7 @@ class TrackerAnalytics:
                 "date": day.date.isoformat(),
                 "done": self._names(day.done),
                 "missed": self._missed(day),
-                "completion_percent": self._percent(len(day.done), len(self.habits)),
+                "completion_percent": self._percent(len(day.done), len(self._active(day))),
                 "all_done": self._complete(day),
                 "has_note": day.index in self.notes,
                 "in_progress": day.is_today,
@@ -157,23 +167,24 @@ class TrackerAnalytics:
         today = self._today_record()
         habits = []
         for habit_id, name in self.habits:
-            done_days = [d for d in window if habit_id in d.done]
+            habit_window = [d for d in window if d.index >= self.start_day[habit_id]]
+            done_days = [d for d in habit_window if habit_id in d.done]
             longest = run = 0
-            for day in window:
+            for day in habit_window:
                 run = run + 1 if habit_id in day.done else 0
                 longest = max(longest, run)
             current = 0
-            for day in reversed(window):
+            for day in reversed(habit_window):
                 if habit_id not in day.done:
                     break
                 current += 1
-            missed = [d for d in window if habit_id not in d.done]
+            missed = [d for d in habit_window if habit_id not in d.done]
             habits.append({
                 "habit_id": habit_id,
                 "name": name,
                 "done_days": len(done_days),
-                "finished_days": len(window),
-                "completion_rate": self._percent(len(done_days), len(window)),
+                "finished_days": len(habit_window),
+                "completion_rate": self._percent(len(done_days), len(habit_window)),
                 "current_run": current,
                 "longest_run": longest,
                 "last_done": done_days[-1].date.isoformat() if done_days else None,
@@ -192,7 +203,7 @@ class TrackerAnalytics:
                 "start_date": chunk[0].date.isoformat(),
                 "end_date": chunk[-1].date.isoformat(),
                 "days_counted": len(chunk),
-                "completion_percent": self._percent(done, len(chunk) * len(self.habits)),
+                "completion_percent": self._percent(done, sum(len(self._active(day)) for day in chunk)),
                 "complete_days": sum(1 for day in chunk if self._complete(day)),
             })
         return {"weeks": weeks}

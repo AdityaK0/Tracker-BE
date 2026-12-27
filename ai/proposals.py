@@ -6,7 +6,8 @@ valid proposal converts losslessly into the payload manual creation sends and
 goes through the same TrackerService.create().
 
 TrackerChangeProposal wraps the domain's TrackerStructureUpdate with a short
-summary the user sees on the proposal card.
+summary the user sees on the proposal card. It can rename the tracker, change
+its description or duration, and rename, reorder, remove or add habits.
 """
 from __future__ import annotations
 
@@ -78,6 +79,7 @@ class TrackerChangeProposal(BaseModel):
     summary: str = Field(..., min_length=1, max_length=500)
     name: str | None = Field(None, max_length=200)
     description: str | None = Field(None, max_length=1000)
+    duration_days: int | None = Field(None, ge=1, le=365)
     habits: list[ProposedHabitChange] = Field(..., min_length=1, max_length=50)
 
     @field_validator("summary", "name", mode="before")
@@ -92,6 +94,7 @@ class TrackerChangeProposal(BaseModel):
         return TrackerStructureUpdate(
             name=self.name,
             description=self.description,
+            duration_days=self.duration_days,
             habits=[HabitStructureItem(habit_id=h.habit_id, name=h.name.strip()) for h in self.habits],
         )
 
@@ -136,24 +139,34 @@ TRACKER_PROPOSAL_SCHEMA = {
 TRACKER_CHANGE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["summary", "name", "description", "habits"],
+    "required": ["summary", "name", "description", "duration_days", "habits"],
     "properties": {
         "summary": {"type": "string", "description": "One or two sentences shown on the proposal card explaining the change."},
         "name": {**_NULLABLE_STRING, "description": "New tracker name, or null to keep the current one."},
         "description": {**_NULLABLE_STRING, "description": "New description, or null to keep the current one."},
+        "duration_days": {
+            "anyOf": [{"type": "integer"}, {"type": "null"}],
+            "description": (
+                "New total length in days (1-365), or null to keep it. It can't be shorter than "
+                "the days already under way (days_elapsed from get_tracker_overview)."
+            ),
+        },
         "habits": {
             "type": "array",
             "description": (
-                "The complete ordered list of habits to keep, using habit_id values from "
-                "get_tracker_overview. Leave a habit out to remove it. Change name to rename it. "
-                "New habits can't be added."
+                "The complete ordered list of habits after the change. Keep a habit by giving its "
+                "habit_id from get_tracker_overview; change name to rename it. Leave a habit out to "
+                "remove it. Add a new habit with habit_id null: it counts from today onwards."
             ),
             "items": {
                 "type": "object",
                 "additionalProperties": False,
                 "required": ["habit_id", "name"],
                 "properties": {
-                    "habit_id": {"type": "integer"},
+                    "habit_id": {
+                        "anyOf": [{"type": "integer"}, {"type": "null"}],
+                        "description": "Existing habit id, or null for a new habit.",
+                    },
                     "name": {"type": "string", "description": "Habit name (unchanged or new), under 60 characters."},
                 },
             },

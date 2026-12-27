@@ -84,14 +84,17 @@ class TrackerHistoryService:
         now_str = datetime.now().isoformat()
 
         for day_idx in days_to_archive:
+            # Habits added later only count from their start_day.
+            active = [h for h in tracker.habits if (h.start_day or 0) <= day_idx]
+            active_ids = {h.id for h in active}
             day_progress = progress_by_day.get(day_idx, [])
-            completed_ids = {p.habit_id for p in day_progress if p.completed}
-            habits_snapshot = {habit_map[h.id]: (h.id in completed_ids) for h in tracker.habits}
+            completed_ids = {p.habit_id for p in day_progress if p.completed and p.habit_id in active_ids}
+            habits_snapshot = {habit_map[h.id]: (h.id in completed_ids) for h in active}
 
             completed_count = len(completed_ids)
-            missed_count = len(tracker.habits) - completed_count
+            missed_count = len(active) - completed_count
             completion_pct = round(
-                (completed_count / len(tracker.habits) * 100) if tracker.habits else 0, 1
+                (completed_count / len(active) * 100) if active else 0, 1
             )
             day_date = (tracker.start_date + timedelta(days=day_idx)).isoformat()
 

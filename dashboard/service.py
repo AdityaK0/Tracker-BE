@@ -49,7 +49,7 @@ class DashboardService:
         for t in active_trackers:
             day_idx = (today - t.start_date).days
             if 0 <= day_idx < t.duration_days:
-                habit_count = len(t.habits)
+                habit_count = sum(1 for h in t.habits if (h.start_day or 0) <= day_idx)
                 today_cells += habit_count
                 done = self.db.scalar(
                     select(func.count(TrackerProgress.id)).where(

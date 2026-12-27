@@ -48,6 +48,10 @@ class TrackerHabit(BaseModel):
     tracker_id: Mapped[int] = mapped_column(ForeignKey("trackers.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 0-based tracker day this habit counts from. 0 for habits created with the
+    # tracker; a habit added later starts on the day it was added, so earlier
+    # (locked) days are never scored as misses for it.
+    start_day: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
     tracker: Mapped["Tracker"] = relationship(back_populates="habits")
     progress: Mapped[list["TrackerProgress"]] = relationship(

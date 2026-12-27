@@ -17,7 +17,7 @@ pipe-delimited list, in priority order (first = primary, the rest are fallbacks)
 
 Each entry is ``id | model | api_key | base_url`` (the last two are optional):
   * ``id``       a known id from PROVIDER_CATALOG (unknown ids need a base_url)
-  * ``model``    the model to call; empty = the provider's default model
+  * ``model``    the model to call (or ``env:NAME``); empty = the provider's default model
   * ``api_key``  the key, or ``env:NAME`` to read it from another env var;
                  empty = try the provider's conventional env var (e.g. OPENROUTER_API_KEY)
   * ``base_url`` override the catalog base URL (required for custom providers)
@@ -144,7 +144,8 @@ def parse_provider_entries(
             continue
 
         definition = get_definition(provider_id)
-        model = parts[1] if len(parts) > 1 else ""
+        # The model may also come from another env var: "env:GEMINI_MODEL".
+        model = resolve_secret(parts[1]) if len(parts) > 1 else ""
         secret = parts[2] if len(parts) > 2 else ""
         base_url = parts[3] if len(parts) > 3 else ""
 

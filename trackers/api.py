@@ -5,7 +5,10 @@ from sqlalchemy.orm import Session
 from database import get_db
 from users.dependencies import get_current_user
 from utils.exceptions import AppException
-from .schema import TrackerCreate, TrackerUpdate, TrackerSummary, TrackerDetail, ProgressUpdate, ProgressResponse
+from .schema import (
+    TrackerCreate, TrackerUpdate, TrackerStructureUpdate, TrackerSummary, TrackerDetail,
+    ProgressUpdate, ProgressResponse,
+)
 from .service import TrackerService
 from .models import TrackerStatus
 
@@ -43,6 +46,23 @@ def get_tracker(tracker_id: int, current_user=Depends(get_current_user), db: Ses
 def update_tracker(tracker_id: int, data: TrackerUpdate, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     svc = TrackerService(db)
     svc.update(tracker_id, current_user.id, data)
+    return svc.get_detail(tracker_id, current_user.id)
+
+
+@trackers_router.put("/{tracker_id}/structure", response_model=TrackerDetail)
+def update_tracker_structure(
+    tracker_id: int,
+    data: TrackerStructureUpdate,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Edit the tracker's setup: name, description, duration/start date and its habit columns.
+
+    `habits` is the full ordered list after the edit. Items with a `habit_id` are kept
+    (renamed/reordered), items without one are added from today, and omitted habits are removed.
+    """
+    svc = TrackerService(db)
+    svc.revise_structure(tracker_id, current_user.id, data)
     return svc.get_detail(tracker_id, current_user.id)
 
 

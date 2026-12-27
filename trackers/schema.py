@@ -13,6 +13,7 @@ class HabitResponse(BaseModel):
     id: int
     name: str
     position: int
+    start_day: int = 0
 
     model_config = {"from_attributes": True}
 
@@ -32,18 +33,25 @@ class TrackerUpdate(BaseModel):
 
 
 class HabitStructureItem(BaseModel):
-    habit_id: int
+    # None = a new habit. It counts from today, because past days are locked.
+    habit_id: int | None = None
     name: str = Field(..., min_length=1, max_length=200)
 
 
 class TrackerStructureUpdate(BaseModel):
-    """Rename the tracker and rename, reorder or remove its habits.
+    """Edit a tracker's setup: its name, description and duration, and its habits.
 
-    `habits` is the complete ordered list of habits to keep. Adding habits is
-    not supported because past days are locked.
+    `habits` is the complete ordered list of habits after the change: existing
+    habits (by habit_id) are renamed or reordered, habits left out are removed,
+    and items without a habit_id are added starting today.
+
+    `start_date` can only change before the tracker starts. `duration_days` can
+    grow or shrink, but never below the days that have already begun.
     """
     name: str | None = Field(None, min_length=1, max_length=200)
     description: str | None = Field(None, max_length=1000)
+    duration_days: int | None = Field(None, ge=1, le=365)
+    start_date: DateType | None = None
     habits: list[HabitStructureItem] = Field(..., min_length=1, max_length=50)
 
 

@@ -315,8 +315,9 @@ class TrackerChangeToolset(Toolset):
     def specs(self) -> list[ToolSpec]:
         return [ToolSpec(
             self.NAME,
-            "Propose renaming the tracker, editing its description, or renaming, reordering or removing "
-            "habits. The user sees Apply and Dismiss buttons; nothing changes unless they apply it.",
+            "Propose renaming the tracker, editing its description, changing its duration, or renaming, "
+            "reordering, removing or adding habits. The user sees Apply and Dismiss buttons; nothing "
+            "changes unless they apply it.",
             TRACKER_CHANGE_SCHEMA,
         )]
 
@@ -326,12 +327,14 @@ class TrackerChangeToolset(Toolset):
         except ValidationError as exc:
             return _error(call, f"Invalid proposal: {describe_validation_error(exc)}")
         try:
-            overview = self._scope.analytics().overview()["tracker"]
+            full = self._scope.analytics().overview()
         except AppException as exc:
             return _error(call, exc.message)
+        overview = full["tracker"]
 
         current = {h["habit_id"]: h["name"] for h in overview["habits"]}
-        ids = [h.habit_id for h in proposal.habits]
+        ids = [h.habit_id for h in proposal.habits if h.habit_id is not None]
+        added = len(proposal.habits) - len(ids)
         unknown = [i for i in ids if i not in current]
         if unknown:
             return _error(call, f"habit_id {unknown} not in this tracker. Use ids from get_tracker_overview.")
@@ -341,7 +344,21 @@ class TrackerChangeToolset(Toolset):
         if len(set(names)) != len(names):
             return _error(call, "Habit names must be unique.")
 
+        # Same rules as TrackerService.revise_structure, checked here so the model can correct itself.
+        days_begun = full["progress"]["days_elapsed"]
+        if proposal.duration_days is not None and proposal.duration_days < max(days_begun, 1):
+            return _error(call, f"duration_days can't be below {max(days_begun, 1)}: those days have already begun.")
+        final_duration = proposal.duration_days or overview["duration_days"]
+        today_idx = (date.today() - date.fromisoformat(overview["start_date"])).days
+        if added and today_idx >= final_duration:
+            return _error(call, "The tracker has ended, so adding habits also needs a longer duration_days.")
+
         revision = proposal.to_structure_update()
+        new_duration = (
+            revision.duration_days
+            if revision.duration_days is not None and revision.duration_days != overview["duration_days"]
+            else None
+        )
         new_name = revision.name if revision.name and revision.name != overview["name"] else None
         new_description = (
             revision.description
@@ -349,7 +366,7 @@ class TrackerChangeToolset(Toolset):
             else None
         )
         unchanged = (
-            new_name is None and new_description is None
+            new_name is None and new_description is None and new_duration is None
             and [(h.habit_id, h.name) for h in revision.habits] == list(current.items())
         )
         if unchanged:
@@ -357,10 +374,14 @@ class TrackerChangeToolset(Toolset):
 
         payload = {
             "summary": proposal.summary,
-            "revision": {**revision.model_dump(), "name": new_name, "description": new_description},
+            "revision": {
+                **revision.model_dump(mode="json"),
+                "name": new_name, "description": new_description, "duration_days": new_duration,
+            },
             "before": {
                 "name": overview["name"],
                 "description": overview["description"],
+                "duration_days": overview["duration_days"],
                 "habits": [{"habit_id": i, "name": n} for i, n in current.items()],
             },
         }
