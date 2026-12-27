@@ -10,6 +10,7 @@ from .schema import (
     ProgressUpdate, ProgressResponse,
 )
 from .service import TrackerService
+from .analytics_service import TrackerAnalyticsService
 from .models import TrackerStatus
 
 trackers_router = APIRouter(prefix="/trackers", tags=["Trackers"])
@@ -40,6 +41,12 @@ def create_tracker(data: TrackerCreate, current_user=Depends(get_current_user), 
 @trackers_router.get("/{tracker_id}", response_model=TrackerDetail)
 def get_tracker(tracker_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     return TrackerService(db).get_detail(tracker_id, current_user.id)
+
+
+@trackers_router.get("/{tracker_id}/insights")
+def get_tracker_insights(tracker_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    """Chart-ready analytics: daily series, weekly and weekday patterns, per-habit stats, streaks, highlights."""
+    return TrackerAnalyticsService(db).load(tracker_id, current_user.id).insights()
 
 
 @trackers_router.patch("/{tracker_id}", response_model=TrackerDetail)
@@ -90,9 +97,11 @@ def update_progress(
     db: Session = Depends(get_db),
 ):
     progress = TrackerService(db).update_progress(
-        tracker_id, current_user.id, data.day_index, data.habit_id, data.completed
+        tracker_id, current_user.id, data.day_index, data.habit_id, completed=data.completed, value=data.value,
     )
-    return ProgressResponse(day_index=progress.day_index, habit_id=progress.habit_id, completed=progress.completed)
+    return ProgressResponse(
+        day_index=progress.day_index, habit_id=progress.habit_id, completed=progress.completed, value=progress.value,
+    )
 
 
 @trackers_router.put("/{tracker_id}/notes/{day_index}", response_model=TrackerDetail)

@@ -92,6 +92,7 @@ class TrackerScope:
     """One tracker, as seen by one user. Loaded lazily and at most once per turn."""
 
     def __init__(self, db: Session, user_id: int, tracker_id: int):
+        self.db = db
         self._service = TrackerAnalyticsService(db)
         self.user_id = user_id
         self.tracker_id = tracker_id
@@ -101,6 +102,10 @@ class TrackerScope:
         if self._analytics is None:
             self._analytics = self._service.load(self.tracker_id, self.user_id)
         return self._analytics
+
+    def invalidate(self) -> None:
+        """Forget cached data after a write, so later tool calls see it."""
+        self._analytics = None
 
 
 # ── Read-only tracker data tools ─────────────────────────────────────────────
@@ -148,6 +153,8 @@ class TrackerDataToolset(Toolset):
             "get_streak_history": (_Args, self._streaks),
             "get_day_notes": (_DayRangeArgs, self._notes),
             "search_day_notes": (_SearchArgs, self._search_notes),
+            "get_weekday_pattern": (_Args, self._weekdays),
+            "get_trend": (_Args, self._trend),
         }
 
     def specs(self) -> list[ToolSpec]:
@@ -205,6 +212,17 @@ class TrackerDataToolset(Toolset):
                     "limit": {**_NULLABLE_DAY, "description": "Maximum matches (1-10), or null for 5."},
                 }),
             ),
+            ToolSpec(
+                "get_weekday_pattern",
+                "Completion % for each weekday (Mon-Sun) over finished days, with the best and worst weekday. "
+                "Use for questions like 'which days do I struggle on?'.",
+                _object_schema(),
+            ),
+            ToolSpec(
+                "get_trend",
+                "Completion % and complete days for the last 7 finished days vs the 7 before, with the change in points.",
+                _object_schema(),
+            ),
         ]
 
     def handles(self, name: str) -> bool:
@@ -245,6 +263,14 @@ class TrackerDataToolset(Toolset):
     @staticmethod
     def _streaks(a: TrackerAnalytics, _args) -> dict:
         return a.streaks()
+
+    @staticmethod
+    def _weekdays(a: TrackerAnalytics, _args) -> dict:
+        return a.weekday_pattern()
+
+    @staticmethod
+    def _trend(a: TrackerAnalytics, _args) -> dict:
+        return a.trend(7)
 
     @staticmethod
     def _note_json(index: int, day: date, text: str) -> dict:
@@ -304,6 +330,100 @@ class TrackerProposalToolset(Toolset):
         return ToolOutcome(ToolResult(call.id, "Proposal shown to the user."), terminal=True, payload=proposal)
 
 
+def build_change_payload(scope: TrackerScope, arguments: dict) -> tuple[dict | None, str | None]:
+    """
+    Validate a propose_tracker_changes argument dict against the scoped tracker.
+
+    Returns (payload, None) for a valid change, or (None, error message for the
+    model). The same rules as TrackerService.revise_structure apply, checked here
+    so the model can correct itself before the user ever sees the proposal.
+    """
+    try:
+        proposal = TrackerChangeProposal.model_validate(arguments or {})
+    except ValidationError as exc:
+        return None, f"Invalid proposal: {describe_validation_error(exc)}"
+    try:
+        full = scope.analytics().overview()
+    except AppException as exc:
+        return None, exc.message
+    overview = full["tracker"]
+
+    current = {h["habit_id"]: h for h in overview["habits"]}
+    ids = [h.habit_id for h in proposal.habits if h.habit_id is not None]
+    added = len(proposal.habits) - len(ids)
+    unknown = [i for i in ids if i not in current]
+    if unknown:
+        return None, f"habit_id {unknown} not in this tracker. Use ids from get_tracker_overview."
+    if len(set(ids)) != len(ids):
+        return None, "Each habit_id can appear only once."
+    names = [h.name.strip().lower() for h in proposal.habits]
+    if len(set(names)) != len(names):
+        return None, "Habit names must be unique."
+    for h in proposal.habits:
+        kind = h.kind.value if h.kind else (current[h.habit_id]["kind"] if h.habit_id else "check")
+        target = h.target if h.target is not None else (current[h.habit_id]["target"] if h.habit_id else None)
+        if kind != "check" and not target:
+            return None, f"'{h.name}' is a {kind} habit, so it needs a target."
+
+    days_begun = full["progress"]["days_elapsed"]
+    if proposal.duration_days is not None and proposal.duration_days < max(days_begun, 1):
+        return None, f"duration_days can't be below {max(days_begun, 1)}: those days have already begun."
+    final_duration = proposal.duration_days or overview["duration_days"]
+    today_idx = (date.today() - date.fromisoformat(overview["start_date"])).days
+    if added and today_idx >= final_duration:
+        return None, "The tracker has ended, so adding habits also needs a longer duration_days."
+
+    revision = proposal.to_structure_update()
+    new_duration = (
+        revision.duration_days
+        if revision.duration_days is not None and revision.duration_days != overview["duration_days"]
+        else None
+    )
+    new_name = revision.name if revision.name and revision.name != overview["name"] else None
+    new_description = (
+        revision.description
+        if revision.description is not None and revision.description != (overview["description"] or "")
+        else None
+    )
+
+    def habit_changed(h) -> bool:
+        if h.habit_id is None:
+            return True
+        cur = current[h.habit_id]
+        return (
+            h.name != cur["name"]
+            or (h.kind is not None and h.kind.value != cur["kind"])
+            or (h.target is not None and h.target != cur["target"])
+            or (h.unit is not None and h.unit != cur["unit"])
+        )
+
+    unchanged = (
+        new_name is None and new_description is None and new_duration is None
+        and [h.habit_id for h in revision.habits] == list(current)
+        and not any(habit_changed(h) for h in revision.habits)
+    )
+    if unchanged:
+        return None, "This matches the current tracker, so there is nothing to change."
+
+    payload = {
+        "summary": proposal.summary,
+        "revision": {
+            **revision.model_dump(mode="json"),
+            "name": new_name, "description": new_description, "duration_days": new_duration,
+        },
+        "before": {
+            "name": overview["name"],
+            "description": overview["description"],
+            "duration_days": overview["duration_days"],
+            "habits": [
+                {"habit_id": i, "name": h["name"], "kind": h["kind"], "target": h["target"], "unit": h["unit"]}
+                for i, h in current.items()
+            ],
+        },
+    }
+    return payload, None
+
+
 class TrackerChangeToolset(Toolset):
     """propose_tracker_changes: validates a change to the scoped tracker (assistant chats)."""
 
@@ -316,73 +436,79 @@ class TrackerChangeToolset(Toolset):
         return [ToolSpec(
             self.NAME,
             "Propose renaming the tracker, editing its description, changing its duration, or renaming, "
-            "reordering, removing or adding habits. The user sees Apply and Dismiss buttons; nothing "
-            "changes unless they apply it.",
+            "reordering, removing or adding habits, or changing a habit's type/target. The user sees Apply "
+            "and Dismiss buttons; nothing changes unless they apply it.",
             TRACKER_CHANGE_SCHEMA,
         )]
 
     def execute(self, call: ToolCall) -> ToolOutcome:
+        payload, error = build_change_payload(self._scope, call.arguments or {})
+        if error:
+            return _error(call, error)
+        return ToolOutcome(ToolResult(call.id, "Proposal shown to the user."), terminal=True, payload=payload)
+
+
+# ── Day notes ────────────────────────────────────────────────────────────────
+
+MAX_DAY_NOTE_CHARS = 2000
+
+
+class _DayNoteArgs(_Args):
+    text: str = Field(..., min_length=1, max_length=MAX_DAY_NOTE_CHARS)
+    mode: str = Field("append", pattern="^(append|replace)$")
+
+
+class DayNoteToolset(Toolset):
+    """save_day_note: writes today's reflection note on the scoped tracker.
+
+    Only today's note can be written (past days are locked, future days haven't
+    happened). Appends by default so the user's own words are never lost.
+    """
+
+    NAME = "save_day_note"
+
+    def __init__(self, scope: TrackerScope):
+        self._scope = scope
+
+    def specs(self) -> list[ToolSpec]:
+        return [ToolSpec(
+            self.NAME,
+            "Save a note in today's row of this tracker (the day's reflection), when the user asks you to "
+            "note, log or remember something about today. Write it in the user's voice, short and factual. "
+            "mode 'append' (default) adds to any existing note; 'replace' overwrites it and is only for when "
+            "the user explicitly asks to rewrite today's note.",
+            _object_schema({
+                "text": {"type": "string", "description": f"The note text, at most {MAX_DAY_NOTE_CHARS} characters."},
+                "mode": {"type": "string", "enum": ["append", "replace"]},
+            }),
+        )]
+
+    def execute(self, call: ToolCall) -> ToolOutcome:
         try:
-            proposal = TrackerChangeProposal.model_validate(call.arguments or {})
+            args = _DayNoteArgs.model_validate(call.arguments or {})
         except ValidationError as exc:
-            return _error(call, f"Invalid proposal: {describe_validation_error(exc)}")
+            return _error(call, f"Invalid arguments: {describe_validation_error(exc)}")
         try:
-            full = self._scope.analytics().overview()
+            overview = self._scope.analytics().overview()
         except AppException as exc:
             return _error(call, exc.message)
-        overview = full["tracker"]
+        today = overview["today"]["day"]
+        if today is None:
+            return _error(call, "This tracker isn't running today, so there's no row for today's note.")
 
-        current = {h["habit_id"]: h["name"] for h in overview["habits"]}
-        ids = [h.habit_id for h in proposal.habits if h.habit_id is not None]
-        added = len(proposal.habits) - len(ids)
-        unknown = [i for i in ids if i not in current]
-        if unknown:
-            return _error(call, f"habit_id {unknown} not in this tracker. Use ids from get_tracker_overview.")
-        if len(set(ids)) != len(ids):
-            return _error(call, "Each habit_id can appear only once.")
-        names = [h.name.strip().lower() for h in proposal.habits]
-        if len(set(names)) != len(names):
-            return _error(call, "Habit names must be unique.")
+        day_index = today - 1
+        existing = (self._scope.analytics().notes.get(day_index) or "").strip()
+        text = args.text.strip()
+        note = text if args.mode == "replace" or not existing else f"{existing}\n{text}"
+        note = note[:MAX_DAY_NOTE_CHARS]
+        saved = save_day_note(self._scope.db, self._scope.user_id, self._scope.tracker_id, day_index, note)
+        if not saved:
+            return _error(call, "Tracker not found.")
+        self._scope.invalidate()
+        return _ok(call, {"saved": True, "day": today, "date": overview["today"]["date"], "note": note})
 
-        # Same rules as TrackerService.revise_structure, checked here so the model can correct itself.
-        days_begun = full["progress"]["days_elapsed"]
-        if proposal.duration_days is not None and proposal.duration_days < max(days_begun, 1):
-            return _error(call, f"duration_days can't be below {max(days_begun, 1)}: those days have already begun.")
-        final_duration = proposal.duration_days or overview["duration_days"]
-        today_idx = (date.today() - date.fromisoformat(overview["start_date"])).days
-        if added and today_idx >= final_duration:
-            return _error(call, "The tracker has ended, so adding habits also needs a longer duration_days.")
 
-        revision = proposal.to_structure_update()
-        new_duration = (
-            revision.duration_days
-            if revision.duration_days is not None and revision.duration_days != overview["duration_days"]
-            else None
-        )
-        new_name = revision.name if revision.name and revision.name != overview["name"] else None
-        new_description = (
-            revision.description
-            if revision.description is not None and revision.description != (overview["description"] or "")
-            else None
-        )
-        unchanged = (
-            new_name is None and new_description is None and new_duration is None
-            and [(h.habit_id, h.name) for h in revision.habits] == list(current.items())
-        )
-        if unchanged:
-            return _error(call, "This matches the current tracker, so there is nothing to change.")
-
-        payload = {
-            "summary": proposal.summary,
-            "revision": {
-                **revision.model_dump(mode="json"),
-                "name": new_name, "description": new_description, "duration_days": new_duration,
-            },
-            "before": {
-                "name": overview["name"],
-                "description": overview["description"],
-                "duration_days": overview["duration_days"],
-                "habits": [{"habit_id": i, "name": n} for i, n in current.items()],
-            },
-        }
-        return ToolOutcome(ToolResult(call.id, "Proposal shown to the user."), terminal=True, payload=payload)
+def save_day_note(db: Session, user_id: int, tracker_id: int, day_index: int, note: str) -> bool:
+    """Write a day note through the tracker repository (ownership-checked)."""
+    from trackers.repository import TrackerRepository
+    return TrackerRepository(db).set_day_note(tracker_id, user_id, day_index, note) is not None

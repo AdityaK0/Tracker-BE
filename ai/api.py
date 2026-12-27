@@ -6,6 +6,8 @@ from database import get_db
 from users.dependencies import get_current_user
 
 from .assistant_service import TrackerAssistantService
+from .checkin_service import CheckInService, today_context
+from .review_service import TrackerReviewService
 from .creation_service import TrackerCreationService
 from .proposals import TrackerProposal
 from .providers.base import AIProvider
@@ -13,12 +15,17 @@ from .providers.factory import get_ai_provider
 from .schema import (
     AIConfigOut,
     AIProviderOut,
+    ApplyCheckInRequest,
+    ApplyCheckInResponse,
+    CheckInRequest,
     ConfirmProposalRequest,
     ConfirmResponse,
     ConversationOut,
     ConversationSummaryOut,
+    ReviewOut,
     SendMessageRequest,
     conversation_out,
+    review_out,
 )
 
 ai_router = APIRouter(prefix="/ai", tags=["AI"])
@@ -112,6 +119,44 @@ def abandon_creation_conversation(conversation_id: int, current_user=Depends(get
     TrackerCreationService(db).abandon(current_user.id, conversation_id)
 
 
+# ── Natural-language check-in ────────────────────────────────────────────────
+
+@ai_router.get("/check-ins/today")
+def check_in_context(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    """Today's checkable habits across trackers (shown as hints in the check-in box)."""
+    return {"trackers": today_context(db, current_user.id)}
+
+
+@ai_router.post("/check-ins", response_model=ConversationOut, status_code=201)
+def create_check_in(
+    body: CheckInRequest,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+    provider: AIProvider = Depends(get_ai_provider),
+):
+    return conversation_out(CheckInService(db, provider).create(current_user.id, body.content))
+
+
+@ai_router.post("/check-ins/{conversation_id}/proposals/{proposal_id}/apply", response_model=ApplyCheckInResponse)
+def apply_check_in(
+    conversation_id: int, proposal_id: int, body: ApplyCheckInRequest,
+    current_user=Depends(get_current_user), db: Session = Depends(get_db),
+):
+    result = CheckInService(db).apply(current_user.id, conversation_id, proposal_id, body.include, body.include_notes)
+    return ApplyCheckInResponse(
+        applied=result["applied"], failed=result["failed"], notes_saved=result["notes_saved"],
+        conversation=conversation_out(result["conversation"]),
+    )
+
+
+@ai_router.post("/check-ins/{conversation_id}/proposals/{proposal_id}/dismiss", response_model=ConversationOut)
+def dismiss_check_in(
+    conversation_id: int, proposal_id: int,
+    current_user=Depends(get_current_user), db: Session = Depends(get_db),
+):
+    return conversation_out(CheckInService(db).dismiss(current_user.id, conversation_id, proposal_id))
+
+
 # ── Assistant for an existing tracker ────────────────────────────────────────
 
 @tracker_ai_router.get("/conversations", response_model=list[ConversationSummaryOut])
@@ -165,3 +210,20 @@ def dismiss_tracker_proposal(
     return conversation_out(
         TrackerAssistantService(db).dismiss_proposal(current_user.id, tracker_id, conversation_id, proposal_id)
     )
+
+
+# ── Weekly reviews ───────────────────────────────────────────────────────────
+
+@tracker_ai_router.get("/reviews", response_model=list[ReviewOut])
+def list_tracker_reviews(tracker_id: int, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    return [review_out(r) for r in TrackerReviewService(db).list(current_user.id, tracker_id)]
+
+
+@tracker_ai_router.post("/reviews", response_model=ReviewOut, status_code=201)
+def generate_tracker_review(
+    tracker_id: int,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+    provider: AIProvider = Depends(get_ai_provider),
+):
+    return review_out(TrackerReviewService(db, provider).generate(current_user.id, tracker_id))

@@ -90,6 +90,11 @@ class TrackerHistoryService:
             day_progress = progress_by_day.get(day_idx, [])
             completed_ids = {p.habit_id for p in day_progress if p.completed and p.habit_id in active_ids}
             habits_snapshot = {habit_map[h.id]: (h.id in completed_ids) for h in active}
+            # Amounts logged for count/duration habits, e.g. {"Water": 6}.
+            values_snapshot = {
+                habit_map[h.id]: next((p.value for p in day_progress if p.habit_id == h.id and p.value is not None), 0)
+                for h in active if h.is_measurable
+            }
 
             completed_count = len(completed_ids)
             missed_count = len(active) - completed_count
@@ -104,6 +109,7 @@ class TrackerHistoryService:
                 "completed": completed_count,
                 "missed": missed_count,
                 "habits": habits_snapshot,
+                "values": values_snapshot,
                 "snapshot_created_at": now_str,
                 "last_updated_at": now_str,
             }

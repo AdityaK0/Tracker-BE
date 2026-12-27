@@ -65,7 +65,10 @@ class TrackerProposal(TrackerCreate):
             description=self.description,
             duration_days=self.duration_days,
             start_date=self.start_date,
-            habits=[HabitCreate(name=h.name, position=h.position) for h in self.habits],
+            habits=[
+                HabitCreate(name=h.name, position=h.position, kind=h.kind, target=h.target, unit=h.unit)
+                for h in self.habits
+            ],
         )
 
 
@@ -95,7 +98,10 @@ class TrackerChangeProposal(BaseModel):
             name=self.name,
             description=self.description,
             duration_days=self.duration_days,
-            habits=[HabitStructureItem(habit_id=h.habit_id, name=h.name.strip()) for h in self.habits],
+            habits=[
+                HabitStructureItem(habit_id=h.habit_id, name=h.name.strip(), kind=h.kind, target=h.target, unit=h.unit)
+                for h in self.habits
+            ],
         )
 
 
@@ -111,6 +117,18 @@ def describe_validation_error(exc: ValidationError, limit: int = 5) -> str:
 # range constraints, so those are stated in descriptions and enforced by the
 # Pydantic models above when the tool call arrives.
 _NULLABLE_STRING = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+_NULLABLE_INT = {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+_KIND_ENUM = {"type": "string", "enum": ["check", "count", "duration"]}
+_HABIT_MEASURE_PROPS = {
+    "target": {
+        **_NULLABLE_INT,
+        "description": "For count/duration habits: the daily goal, e.g. 8 (glasses) or 30 (minutes). null for check habits.",
+    },
+    "unit": {
+        **_NULLABLE_STRING,
+        "description": "Short unit for count habits, e.g. 'glasses', 'pages', 'km'. Duration habits use 'min'. null for check habits.",
+    },
+}
 
 TRACKER_PROPOSAL_SCHEMA = {
     "type": "object",
@@ -127,9 +145,18 @@ TRACKER_PROPOSAL_SCHEMA = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["name"],
+                "required": ["name", "kind", "target", "unit"],
                 "properties": {
-                    "name": {"type": "string", "description": "A daily action the user checks off, under 60 characters."},
+                    "name": {"type": "string", "description": "A daily action, under 60 characters."},
+                    "kind": {
+                        **_KIND_ENUM,
+                        "description": (
+                            "check = done/not done. count = reach a daily number (water glasses, pages). "
+                            "duration = reach a number of minutes (meditate 10 min). Use count/duration when the "
+                            "habit has a natural amount the user would like to log."
+                        ),
+                    },
+                    **_HABIT_MEASURE_PROPS,
                 },
             },
         },
@@ -161,13 +188,18 @@ TRACKER_CHANGE_SCHEMA = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["habit_id", "name"],
+                "required": ["habit_id", "name", "kind", "target", "unit"],
                 "properties": {
                     "habit_id": {
                         "anyOf": [{"type": "integer"}, {"type": "null"}],
                         "description": "Existing habit id, or null for a new habit.",
                     },
                     "name": {"type": "string", "description": "Habit name (unchanged or new), under 60 characters."},
+                    "kind": {
+                        "anyOf": [_KIND_ENUM, {"type": "null"}],
+                        "description": "check, count or duration; null keeps the current type (new habits: check).",
+                    },
+                    **_HABIT_MEASURE_PROPS,
                 },
             },
         },

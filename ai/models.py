@@ -15,7 +15,7 @@ AIProposal     — a versioned, structured plan the user can confirm: a new
 import enum
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
@@ -28,6 +28,7 @@ def utcnow() -> datetime:
 class ConversationPurpose(str, enum.Enum):
     tracker_creation = "tracker_creation"
     tracker_assistant = "tracker_assistant"
+    check_in = "check_in"                      # "I walked and read today" → check-ins
 
 
 class ConversationStatus(str, enum.Enum):
@@ -54,6 +55,7 @@ OPEN_CREATION_STATUSES = (
 class ProposalKind(str, enum.Enum):
     tracker_create = "tracker_create"
     tracker_revision = "tracker_revision"
+    check_in = "check_in"
 
 
 class ProposalStatus(str, enum.Enum):
@@ -127,3 +129,27 @@ class AIMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False, index=True)
 
     conversation: Mapped["AIConversation"] = relationship(back_populates="messages")
+
+
+class TrackerReview(Base):
+    """An AI weekly review of one tracker: structured content plus the numbers it was based on.
+
+    The review also lives as an assistant conversation (conversation_id), so the
+    user can ask follow-up questions, and its suggested change, if any, is a
+    normal tracker_revision proposal (proposal_id) applied through the assistant.
+    """
+    __tablename__ = "tracker_reviews"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    tracker_id: Mapped[int] = mapped_column(ForeignKey("trackers.id", ondelete="CASCADE"), nullable=False, index=True)
+    conversation_id: Mapped[int | None] = mapped_column(ForeignKey("ai_conversations.id", ondelete="SET NULL"), nullable=True)
+    proposal_id: Mapped[int | None] = mapped_column(ForeignKey("ai_proposals.id", ondelete="SET NULL"), nullable=True)
+    period_start = mapped_column(Date, nullable=False)
+    period_end = mapped_column(Date, nullable=False)
+    content: Mapped[dict] = mapped_column(JSON, nullable=False)
+    stats: Mapped[dict] = mapped_column(JSON, nullable=False)
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    proposal: Mapped["AIProposal | None"] = relationship(lazy="joined")

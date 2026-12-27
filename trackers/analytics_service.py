@@ -23,12 +23,16 @@ DEFAULT_RECENT_DAYS = 14
 MAX_RANGE_DAYS = 62
 
 
+WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
 @dataclass(frozen=True)
 class DayRecord:
     index: int              # 0-based day index
     date: date
     done: frozenset[int]    # habit ids checked on this day
     is_today: bool
+    values: tuple = ()      # ((habit_id, value), ...) for count/duration habits
 
 
 class TrackerAnalytics:
@@ -41,12 +45,21 @@ class TrackerAnalytics:
         self.habits = [(h.id, h.name) for h in ordered]
         # Habits added mid-tracker count only from their start_day.
         self.start_day = {h.id: h.start_day or 0 for h in ordered}
+        self.measure = {
+            h.id: {"kind": h.kind.value, "target": h.target, "unit": h.unit}
+            for h in ordered if h.kind.value != "check" and h.target
+        }
         habit_ids = {habit_id for habit_id, _ in self.habits}
 
         done_by_day: dict[int, set[int]] = {}
+        values_by_day: dict[int, dict[int, int]] = {}
         for p in detail.progress:
-            if p.completed and p.habit_id in habit_ids:
+            if p.habit_id not in habit_ids:
+                continue
+            if p.completed:
                 done_by_day.setdefault(p.day_index, set()).add(p.habit_id)
+            if p.habit_id in self.measure and p.value is not None:
+                values_by_day.setdefault(p.day_index, {})[p.habit_id] = p.value
 
         self.days = [
             DayRecord(
@@ -54,6 +67,7 @@ class TrackerAnalytics:
                 date=detail.start_date + timedelta(days=i),
                 done=frozenset(done_by_day.get(i, ())),
                 is_today=detail.start_date + timedelta(days=i) == today,
+                values=tuple(sorted(values_by_day.get(i, {}).items())),
             )
             for i in range(detail.days_elapsed)
         ]
@@ -121,7 +135,10 @@ class TrackerAnalytics:
                 "end_date": d.end_date.isoformat(),
                 "duration_days": d.duration_days,
                 "habits": [
-                    {"habit_id": habit_id, "name": name, "counts_from_day": self.start_day[habit_id] + 1}
+                    {
+                        "habit_id": habit_id, "name": name, "counts_from_day": self.start_day[habit_id] + 1,
+                        **(self.measure.get(habit_id) or {"kind": "check", "target": None, "unit": None}),
+                    }
                     for habit_id, name in self.habits
                 ],
             },
@@ -157,6 +174,7 @@ class TrackerAnalytics:
                 "all_done": self._complete(day),
                 "has_note": day.index in self.notes,
                 "in_progress": day.is_today,
+                **({"amounts": self._amounts(day)} if self.measure else {}),
             }
             for day in self.days[start:end + 1]
         ]
@@ -190,6 +208,7 @@ class TrackerAnalytics:
                 "last_done": done_days[-1].date.isoformat() if done_days else None,
                 "last_missed": missed[-1].date.isoformat() if missed else None,
                 "done_today": habit_id in today.done if today else None,
+                **self._measure_stats(habit_id, habit_window),
             })
         return {"window_days": len(window), "habits": habits}
 
@@ -241,6 +260,128 @@ class TrackerAnalytics:
             "longest_streak": self.detail.longest_streak,
             "runs": runs[-limit:],
             "breaks": breaks[-limit:],
+        }
+
+    def _amounts(self, day: DayRecord) -> dict[str, str]:
+        """'6/8 glasses' style amounts for measurable habits active that day."""
+        values = dict(day.values)
+        out = {}
+        for habit_id, name in self._active(day):
+            m = self.measure.get(habit_id)
+            if m:
+                out[name] = f"{values.get(habit_id, 0)}/{m['target']} {m['unit'] or ''}".strip()
+        return out
+
+    def _measure_stats(self, habit_id: int, window: list[DayRecord]) -> dict:
+        m = self.measure.get(habit_id)
+        if not m:
+            return {"kind": "check"}
+        amounts = [dict(d.values).get(habit_id, 0) for d in window]
+        return {
+            **m,
+            "average_per_day": round(sum(amounts) / len(amounts), 1) if amounts else 0,
+            "total": sum(amounts),
+            "best_day_amount": max(amounts) if amounts else 0,
+        }
+
+    def weekday_pattern(self) -> dict:
+        """Completion % by weekday over finished days, plus the best and worst weekday."""
+        buckets: dict[int, list[int]] = {i: [0, 0] for i in range(7)}   # weekday -> [done, possible]
+        for day in self.finished:
+            active = self._active(day)
+            buckets[day.date.weekday()][0] += sum(1 for habit_id, _ in active if habit_id in day.done)
+            buckets[day.date.weekday()][1] += len(active)
+        rows = [
+            {"weekday": WEEKDAYS[i], "short": WEEKDAYS[i][:3], "completion_percent": self._percent(*buckets[i]),
+             "days_counted": sum(1 for d in self.finished if d.date.weekday() == i)}
+            for i in range(7)
+        ]
+        counted = [r for r in rows if r["days_counted"]]
+        best = max(counted, key=lambda r: r["completion_percent"], default=None)
+        worst = min(counted, key=lambda r: r["completion_percent"], default=None)
+        return {"weekdays": rows, "best": best["weekday"] if best else None, "worst": worst["weekday"] if worst else None}
+
+    def period_summary(self, days: list[DayRecord]) -> dict:
+        done = sum(len(d.done & {h for h, _ in self._active(d)}) for d in days)
+        possible = sum(len(self._active(d)) for d in days)
+        return {
+            "days": len(days),
+            "start_date": days[0].date.isoformat() if days else None,
+            "end_date": days[-1].date.isoformat() if days else None,
+            "completion_percent": self._percent(done, possible),
+            "complete_days": sum(1 for d in days if self._complete(d)),
+        }
+
+    def trend(self, window: int = 7) -> dict:
+        """Last `window` finished days vs the `window` before them."""
+        recent = self.finished[-window:]
+        previous = self.finished[-2 * window:-window] if len(self.finished) > window else []
+        current, before = self.period_summary(recent), self.period_summary(previous)
+        change = round(current["completion_percent"] - before["completion_percent"], 1) if previous else None
+        return {"window_days": window, "recent": current, "previous": before if previous else None, "change_points": change}
+
+    def series(self) -> list[dict]:
+        """One row per elapsed day for charts."""
+        return [
+            {
+                "day": d.index + 1,
+                "date": d.date.isoformat(),
+                "completion_percent": self._percent(len(d.done & {h for h, _ in self._active(d)}), len(self._active(d))),
+                "all_done": self._complete(d),
+                "in_progress": d.is_today,
+                "has_note": d.index in self.notes,
+            }
+            for d in self.days
+        ]
+
+    def highlights(self) -> list[dict]:
+        """Plain-language facts for the insights page, computed (not AI-generated)."""
+        out = []
+        trend = self.trend(7)
+        if trend["change_points"] is not None:
+            change = trend["change_points"]
+            tone = "positive" if change > 0 else "negative" if change < 0 else "neutral"
+            word = "up" if change > 0 else "down" if change < 0 else "flat"
+            out.append({
+                "kind": "trend", "tone": tone,
+                "title": f"Last 7 days: {trend['recent']['completion_percent']}% ({word} {abs(change)} pts)",
+                "detail": f"Previous 7 days were {trend['previous']['completion_percent']}%.",
+            })
+        pattern = self.weekday_pattern()
+        counted = [r for r in pattern["weekdays"] if r["days_counted"]]
+        if len(counted) >= 3 and pattern["best"] != pattern["worst"]:
+            best = next(r for r in counted if r["weekday"] == pattern["best"])
+            worst = next(r for r in counted if r["weekday"] == pattern["worst"])
+            out.append({"kind": "best_day", "tone": "positive", "title": f"Strongest day: {best['weekday']}",
+                        "detail": f"{best['completion_percent']}% of habits done on {best['weekday']}s."})
+            out.append({"kind": "worst_day", "tone": "negative", "title": f"Toughest day: {worst['weekday']}",
+                        "detail": f"Only {worst['completion_percent']}% done on {worst['weekday']}s. Plan ahead for it."})
+        stats = [h for h in self.habit_stats()["habits"] if h["finished_days"] >= 3]
+        if len(stats) >= 2:
+            top = max(stats, key=lambda h: h["completion_rate"])
+            low = min(stats, key=lambda h: h["completion_rate"])
+            if top["completion_rate"] != low["completion_rate"]:
+                out.append({"kind": "top_habit", "tone": "positive", "title": f"Most consistent: {top['name']}",
+                            "detail": f"Done on {top['completion_rate']}% of days (longest run {top['longest_run']}d)."})
+                out.append({"kind": "low_habit", "tone": "negative", "title": f"Needs attention: {low['name']}",
+                            "detail": f"Done on {low['completion_rate']}% of days. Consider making it smaller."})
+        if self.detail.longest_streak >= 3:
+            out.append({"kind": "streak", "tone": "positive", "title": f"Best streak: {self.detail.longest_streak} days",
+                        "detail": f"Current streak: {self.detail.current_streak} days."})
+        return out
+
+    def insights(self) -> dict:
+        overview = self.overview()
+        return {
+            "tracker": overview["tracker"],
+            "progress": overview["progress"],
+            "series": self.series(),
+            "weekly": self.weekly()["weeks"],
+            "weekdays": self.weekday_pattern(),
+            "habits": self.habit_stats()["habits"],
+            "streaks": self.streaks(limit=20),
+            "trend": self.trend(7),
+            "highlights": self.highlights(),
         }
 
     def note_entries(self) -> list[tuple[int, date, str]]:

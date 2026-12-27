@@ -5,7 +5,9 @@ from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 from config import settings
 
-from .models import AIConversation, AIProposal, ProposalStatus
+from datetime import date
+
+from .models import AIConversation, AIProposal, ProposalStatus, TrackerReview
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -109,4 +111,43 @@ def conversation_out(conversation: AIConversation) -> ConversationOut:
         messages=[MessageOut.model_validate(m) for m in conversation.messages],
         proposals=[ProposalOut.model_validate(p) for p in conversation.proposals],
         current_proposal=ProposalOut.model_validate(pending[-1]) if pending else None,
+    )
+
+
+class CheckInRequest(SendMessageRequest):
+    """What the user did today, in their own words."""
+
+
+class ApplyCheckInRequest(BaseModel):
+    # Indexes into the proposal's updates/notes to apply; None = all of them.
+    include: list[int] | None = None
+    include_notes: list[int] | None = None
+
+
+class ApplyCheckInResponse(BaseModel):
+    applied: list[int]
+    failed: list[dict]
+    notes_saved: list[int]
+    conversation: ConversationOut
+
+
+class ReviewOut(BaseModel):
+    id: int
+    tracker_id: int
+    conversation_id: int | None
+    period_start: date
+    period_end: date
+    content: dict
+    stats: dict
+    model: str | None
+    created_at: UTCDateTime
+    proposal: ProposalOut | None = None
+
+
+def review_out(review: TrackerReview) -> ReviewOut:
+    return ReviewOut(
+        id=review.id, tracker_id=review.tracker_id, conversation_id=review.conversation_id,
+        period_start=review.period_start, period_end=review.period_end,
+        content=review.content, stats=review.stats, model=review.model, created_at=review.created_at,
+        proposal=ProposalOut.model_validate(review.proposal) if review.proposal else None,
     )

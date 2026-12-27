@@ -13,6 +13,12 @@ class TrackerStatus(str, enum.Enum):
     paused = "paused"
 
 
+class HabitKind(str, enum.Enum):
+    check = "check"          # done / not done
+    count = "count"          # reach a number, e.g. 8 glasses
+    duration = "duration"    # reach a number of minutes
+
+
 class Tracker(BaseModel):
     __tablename__ = "trackers"
 
@@ -52,6 +58,14 @@ class TrackerHabit(BaseModel):
     # tracker; a habit added later starts on the day it was added, so earlier
     # (locked) days are never scored as misses for it.
     start_day: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # Measurable habits: a count/duration habit is done on a day once value >= target.
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default=HabitKind.check.value, server_default="check")
+    target: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    unit: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+    @property
+    def is_measurable(self) -> bool:
+        return self.kind != HabitKind.check.value and bool(self.target)
 
     tracker: Mapped["Tracker"] = relationship(back_populates="habits")
     progress: Mapped[list["TrackerProgress"]] = relationship(
@@ -67,6 +81,8 @@ class TrackerProgress(BaseModel):
     day_index: Mapped[int] = mapped_column(Integer, nullable=False)
     habit_id: Mapped[int] = mapped_column(ForeignKey("tracker_habits.id", ondelete="CASCADE"), nullable=False)
     completed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Amount logged for count/duration habits (None for check habits).
+    value: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     tracker: Mapped["Tracker"] = relationship(back_populates="progress")
     habit: Mapped["TrackerHabit"] = relationship(back_populates="progress")

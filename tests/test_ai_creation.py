@@ -70,9 +70,9 @@ def test_proposal_is_stored_as_structured_tracker_create(client, alice, provider
     proposal = body["current_proposal"]
     assert proposal["version"] == 1 and proposal["source"] == "assistant" and proposal["kind"] == "tracker_create"
     assert proposal["payload"]["habits"] == [
-        {"name": "Walk 8,000 steps", "position": 0},
-        {"name": "Drink 2L water", "position": 1},
-        {"name": "Log weight", "position": 2},
+        {"name": "Walk 8,000 steps", "position": 0, "kind": "check", "target": None, "unit": None},
+        {"name": "Drink 2L water", "position": 1, "kind": "check", "target": None, "unit": None},
+        {"name": "Log weight", "position": 2, "kind": "check", "target": None, "unit": None},
     ]
     assistant = body["messages"][-1]
     assert assistant["content"] == "Here's a plan that fits your mornings."

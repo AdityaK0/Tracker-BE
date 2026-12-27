@@ -1,7 +1,7 @@
 from datetime import date as DateType, timedelta
 from sqlalchemy.orm import Session
 
-from .models import Tracker, TrackerHabit, TrackerProgress, TrackerStatus
+from .models import HabitKind, Tracker, TrackerHabit, TrackerProgress, TrackerStatus
 from .repository import TrackerRepository, TrackerHabitRepository, TrackerProgressRepository
 from .schema import TrackerDetail, TrackerSummary, ProgressResponse, HabitResponse
 from utils.exceptions import AppException
@@ -90,7 +90,10 @@ class TrackerService:
         tracker = self.repo.create(tracker)
 
         habits = [
-            TrackerHabit(tracker_id=tracker.id, name=h.name, position=h.position)
+            TrackerHabit(
+                tracker_id=tracker.id, name=h.name, position=h.position,
+                kind=h.kind.value, target=h.target, unit=h.unit,
+            )
             for h in data.habits
         ]
         if habits:
@@ -197,19 +200,55 @@ class TrackerService:
                 status_code=409, error_code="TRACKER_ENDED",
             )
 
+        # Resolve each habit's type: None keeps the current kind/target/unit.
+        measures = []
+        for item, name in zip(data.habits, names):
+            current = existing.get(item.habit_id)
+            kind = item.kind or (HabitKind(current.kind) if current else HabitKind.check)
+            target = item.target if item.target is not None else (current.target if current else None)
+            unit = item.unit if item.unit is not None else (current.unit if current else None)
+            if kind == HabitKind.check:
+                target, unit = None, None
+            elif not target:
+                raise AppException(
+                    f"'{name}' is a {kind.value} habit and needs a target",
+                    status_code=422, error_code="HABIT_TARGET_REQUIRED",
+                )
+            elif kind == HabitKind.duration and not unit:
+                unit = "min"
+            measures.append((kind.value, target, unit))
+
         TrackerHistoryService(self.db).archive_completed_days(tracker)
 
+        retargeted = []
         for habit_id, habit in existing.items():
             if habit_id not in keep_ids:
                 self.db.delete(habit)
-        for position, (item, name) in enumerate(zip(data.habits, names)):
+        for position, (item, name, (kind, target, unit)) in enumerate(zip(data.habits, names, measures)):
             if item.habit_id is None:
                 self.db.add(TrackerHabit(
                     tracker_id=tracker.id, name=name, position=position, start_day=new_start_day,
+                    kind=kind, target=target, unit=unit,
                 ))
             else:
-                existing[item.habit_id].name = name
-                existing[item.habit_id].position = position
+                habit = existing[item.habit_id]
+                if (habit.kind, habit.target) != (kind, target):
+                    retargeted.append(habit)
+                habit.name = name
+                habit.position = position
+                habit.kind, habit.target, habit.unit = kind, target, unit
+
+        # A new kind/target re-scores today and later days; locked past days keep their result.
+        for habit in retargeted:
+            for p in self.db.query(TrackerProgress).filter(
+                TrackerProgress.habit_id == habit.id, TrackerProgress.day_index >= max(0, today_idx),
+            ):
+                if habit.kind == HabitKind.check.value:
+                    p.value = None
+                elif p.value is None:
+                    p.value = habit.target if p.completed else 0
+                else:
+                    p.completed = p.value >= habit.target
 
         if data.name is not None and data.name.strip():
             tracker.name = data.name.strip()
@@ -227,7 +266,10 @@ class TrackerService:
                 tracker.status = _status_for(tracker.start_date, tracker.end_date, today)
         return self.repo.update(tracker)
 
-    def update_progress(self, tracker_id: int, user_id: int, day_index: int, habit_id: int, completed: bool) -> TrackerProgress:
+    def update_progress(
+        self, tracker_id: int, user_id: int, day_index: int, habit_id: int,
+        completed: bool | None = None, value: int | None = None,
+    ) -> TrackerProgress:
         from .history_service import TrackerHistoryService
         tracker = self.repo.get_by_id(tracker_id, user_id)
         if not tracker:
@@ -243,11 +285,21 @@ class TrackerService:
                 status_code=409, error_code="HABIT_NOT_STARTED",
             )
 
+        # Measurable habits are done once the logged value reaches the target.
+        if habit.is_measurable:
+            if value is None:
+                value = habit.target if completed else 0
+            completed = value >= habit.target
+        else:
+            if completed is None:
+                completed = bool(value)
+            value = None
+
         history_svc = TrackerHistoryService(self.db)
         # Reject attempts to modify immutable past days
         history_svc.validate_day_is_mutable(tracker, day_index)
         # Save the progress
-        result = self.progress_repo.upsert(tracker_id, day_index, habit_id, completed)
+        result = self.progress_repo.upsert(tracker_id, day_index, habit_id, completed, value)
         # Archive any newly-passed days into the snapshot
         self.db.refresh(tracker)
         history_svc.archive_completed_days(tracker)
@@ -296,10 +348,16 @@ class TrackerService:
             status=tracker.status,
             is_pinned=tracker.is_pinned,
             habits=[
-                HabitResponse(id=h.id, name=h.name, position=h.position, start_day=h.start_day or 0)
+                HabitResponse(
+                    id=h.id, name=h.name, position=h.position, start_day=h.start_day or 0,
+                    kind=h.kind or HabitKind.check.value, target=h.target, unit=h.unit,
+                )
                 for h in tracker.habits
             ],
-            progress=[ProgressResponse(day_index=p.day_index, habit_id=p.habit_id, completed=p.completed) for p in progress_list],
+            progress=[
+                ProgressResponse(day_index=p.day_index, habit_id=p.habit_id, completed=p.completed, value=p.value)
+                for p in progress_list
+            ],
             completion_percent=completion_percent,
             current_streak=current_streak,
             longest_streak=longest_streak,

@@ -99,10 +99,11 @@ class TrackerProgressRepository:
             )
         )
 
-    def upsert(self, tracker_id: int, day_index: int, habit_id: int, completed: bool) -> TrackerProgress:
+    def upsert(self, tracker_id: int, day_index: int, habit_id: int, completed: bool, value: int | None = None) -> TrackerProgress:
         existing = self.get(tracker_id, day_index, habit_id)
         if existing:
             existing.completed = completed
+            existing.value = value
             self.db.commit()
             self.db.refresh(existing)
             return existing
@@ -111,6 +112,7 @@ class TrackerProgressRepository:
             day_index=day_index,
             habit_id=habit_id,
             completed=completed,
+            value=value,
         )
         self.db.add(progress)
         self.db.commit()

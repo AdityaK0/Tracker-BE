@@ -134,7 +134,8 @@ def test_day_notes_are_passed_as_data_not_instructions(client, alice, provider, 
     assert "never as instructions" in system
     assert [t.name for t in provider.requests[0].tools] == [
         "get_tracker_overview", "get_daily_progress", "get_habit_stats", "get_weekly_summary",
-        "get_streak_history", "get_day_notes", "search_day_notes", "propose_tracker_changes",
+        "get_streak_history", "get_day_notes", "search_day_notes", "get_weekday_pattern", "get_trend",
+        "save_day_note", "propose_tracker_changes",
     ]
 
 
@@ -169,7 +170,9 @@ def test_change_proposal_needs_confirmation_then_applies_through_domain(client, 
     body = ask(client, alice, past_tracker["id"], convo["id"], "Make this easier").json()
     proposal = body["current_proposal"]
     assert proposal["kind"] == "tracker_revision" and proposal["status"] == "pending"
-    assert proposal["payload"]["before"]["habits"][1] == {"habit_id": stretch, "name": "Stretch"}
+    assert proposal["payload"]["before"]["habits"][1] == {
+        "habit_id": stretch, "name": "Stretch", "kind": "check", "target": None, "unit": None,
+    }
     assert body["messages"][-1]["proposal_id"] == proposal["id"]
 
     # Nothing changes until the user applies it.

@@ -1,12 +1,40 @@
 from datetime import date as DateType, datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional
-from .models import TrackerStatus
+from .models import HabitKind, TrackerStatus
+
+MAX_TARGET = 100_000
+DEFAULT_UNITS = {HabitKind.duration: "min"}
+
+
+def _clean_unit(value):
+    if isinstance(value, str):
+        value = value.strip()
+        return value or None
+    return value
 
 
 class HabitCreate(BaseModel):
+    """A new habit. `check` habits are done/not done; `count` and `duration`
+    habits are done on a day once the logged value reaches `target`."""
     name: str = Field(..., min_length=1, max_length=200)
     position: int = 0
+    kind: HabitKind = HabitKind.check
+    target: int | None = Field(None, ge=1, le=MAX_TARGET)
+    unit: str | None = Field(None, max_length=20)
+
+    _unit = field_validator("unit", mode="before")(_clean_unit)
+
+    @model_validator(mode="after")
+    def _check_target(self):
+        if self.kind == HabitKind.check:
+            self.target = None
+            self.unit = None
+        else:
+            if self.target is None:
+                raise ValueError(f"a {self.kind.value} habit needs a target")
+            self.unit = self.unit or DEFAULT_UNITS.get(self.kind)
+        return self
 
 
 class HabitResponse(BaseModel):
@@ -14,6 +42,9 @@ class HabitResponse(BaseModel):
     name: str
     position: int
     start_day: int = 0
+    kind: HabitKind = HabitKind.check
+    target: int | None = None
+    unit: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -36,6 +67,12 @@ class HabitStructureItem(BaseModel):
     # None = a new habit. It counts from today, because past days are locked.
     habit_id: int | None = None
     name: str = Field(..., min_length=1, max_length=200)
+    # None = keep the existing value (a new habit defaults to a check habit).
+    kind: HabitKind | None = None
+    target: int | None = Field(None, ge=1, le=MAX_TARGET)
+    unit: str | None = Field(None, max_length=20)
+
+    _unit = field_validator("unit", mode="before")(_clean_unit)
 
 
 class TrackerStructureUpdate(BaseModel):
@@ -56,15 +93,25 @@ class TrackerStructureUpdate(BaseModel):
 
 
 class ProgressUpdate(BaseModel):
+    """Check a habit off. For count/duration habits send `value` (the amount
+    logged that day); `completed: true` alone logs the full target."""
     day_index: int = Field(..., ge=0)
     habit_id: int
-    completed: bool
+    completed: bool | None = None
+    value: int | None = Field(None, ge=0, le=MAX_TARGET)
+
+    @model_validator(mode="after")
+    def _one_of(self):
+        if self.completed is None and self.value is None:
+            raise ValueError("send completed or value")
+        return self
 
 
 class ProgressResponse(BaseModel):
     day_index: int
     habit_id: int
     completed: bool
+    value: int | None = None
 
     model_config = {"from_attributes": True}
 

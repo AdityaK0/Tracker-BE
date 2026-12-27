@@ -27,7 +27,7 @@ from .proposals import describe_validation_error
 from .providers.base import AIProvider, ChatMessage
 from .rate_limit import enforce_ai_rate_limit
 from .repository import AIConversationRepository
-from .tools import CompositeToolset, TrackerChangeToolset, TrackerDataToolset, TrackerScope
+from .tools import CompositeToolset, DayNoteToolset, TrackerChangeToolset, TrackerDataToolset, TrackerScope
 
 PURPOSE = ConversationPurpose.tracker_assistant.value
 KIND = ProposalKind.tracker_revision.value
@@ -78,7 +78,7 @@ class TrackerAssistantService:
         enforce_ai_rate_limit(self.db, user_id)
 
         scope = TrackerScope(self.db, user_id, tracker_id)
-        toolset = CompositeToolset(TrackerDataToolset(scope), TrackerChangeToolset(scope))
+        toolset = CompositeToolset(TrackerDataToolset(scope), DayNoteToolset(scope), TrackerChangeToolset(scope))
         history = build_history(conversation) + [ChatMessage("user", text=content)]
         turn = AIService(self._provider).generate_response(prompts.assistant_system_prompt(date.today()), history, toolset)
 
