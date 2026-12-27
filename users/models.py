@@ -63,6 +63,17 @@ class User(BaseModel):
     
     google_id: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
 
+    # How the account signs in. An account created with "Sign in with Google" has a
+    # google_id and no password until the user sets one; a manual account has a
+    # password and gets a google_id when it is later linked by signing in with Google.
+    @property
+    def has_password(self) -> bool:
+        return bool(self.hashed_password)
+
+    @property
+    def google_linked(self) -> bool:
+        return bool(self.google_id)
+
     phone_number: Mapped[str | None] = mapped_column(
         String(15), unique=True, nullable=True
     )

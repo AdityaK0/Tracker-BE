@@ -74,9 +74,19 @@ class UserService:
             user.phone_number = data.phone_number
         return self.user_repo.update(user)
 
-    def change_password(self, user: User, current_password: str, new_password: str) -> None:
-        if not verify_password(current_password, user.hashed_password):
-            raise AppException("Current password is incorrect", status_code=401, error_code="WRONG_PASSWORD")
+    def change_password(self, user: User, current_password: str | None, new_password: str) -> None:
+        """
+        Change the password, or set the first one.
+
+        An account without a password (created with Google) can set one without a
+        current password: the user is already authenticated, and nothing exists to
+        confirm. Once a password exists, the current one is always required.
+        """
+        if user.has_password:
+            if not current_password:
+                raise AppException("Enter your current password", status_code=422, error_code="CURRENT_PASSWORD_REQUIRED")
+            if not verify_password(current_password, user.hashed_password):
+                raise AppException("Current password is incorrect", status_code=401, error_code="WRONG_PASSWORD")
         user.hashed_password = hash_password(new_password)
         self.user_repo.update(user)
 

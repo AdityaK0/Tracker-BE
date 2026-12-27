@@ -25,7 +25,8 @@ class UpdateProfileSchema(BaseModel):
 
 
 class ChangePasswordSchema(BaseModel):
-    current_password: str = Field(..., min_length=6)
+    # Optional only for accounts that have no password yet (created with Google).
+    current_password: str | None = Field(None, min_length=1)
     new_password: str = Field(..., min_length=6, max_length=70)
 
 
@@ -91,5 +92,7 @@ class FullProfileResponse(BaseModel):
     updated_at: datetime
     last_login: datetime | None
     roles: list[RoleResponse] = []
+    has_password: bool = True          # False for a Google-created account that hasn't set one
+    google_linked: bool = False        # signs in with Google
 
     model_config = {"from_attributes": True}

@@ -23,7 +23,7 @@ class Settings(BaseSettings):
 
     
     GOOGLE_AUTH_URL: str = "https://accounts.google.com/o/oauth2/v2/auth"
-    GOOGLE_REDIRECT_URL: str = "http://localhost:8001/auth/google/callback"
+    GOOGLE_REDIRECT_URL: str = "http://localhost:8000/auth/google/callback"   # must match Google Cloud exactly
     GOOGLE_TOKEN_EXCHANGE_URL: str = "https://oauth2.googleapis.com/token"
     GOOGLE_USER_INFO_URL: str = "https://www.googleapis.com/oauth2/v3/userinfo"
     GOOGLE_PUBLIC_KEY_URL: str = "https://www.googleapis.com/oauth2/v3/certs"

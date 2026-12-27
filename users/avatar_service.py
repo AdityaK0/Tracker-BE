@@ -33,7 +33,7 @@ class LocalAvatarStorage:
         if full.exists():
             full.unlink(missing_ok=True)
 
-    def get_url(self, path: str, base_url: str = "http://localhost:8001") -> str:
+    def get_url(self, path: str, base_url: str = "http://localhost:8000") -> str:
         return f"{base_url}/{path}"
 
 
