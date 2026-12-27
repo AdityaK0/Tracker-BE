@@ -116,6 +116,8 @@ def conversation_out(conversation: AIConversation) -> ConversationOut:
 
 class CheckInRequest(SendMessageRequest):
     """What the user did today, in their own words."""
+    tracker_id: int | None = None          # limit to one tracker
+    clarification: str | None = Field(None, max_length=200)   # answer to the model's question
 
 
 class ApplyCheckInRequest(BaseModel):

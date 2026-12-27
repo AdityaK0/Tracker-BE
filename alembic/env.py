@@ -13,6 +13,7 @@ from notes import models as note_models  # noqa: F401
 from trackers import models as tracker_models  # noqa: F401
 from events import models as event_models  # noqa: F401
 from ai import models as ai_models  # noqa: F401
+from telegram_integration import models as telegram_models  # noqa: F401
 
 config = context.config
 db_url = settings.DATABASE_URL

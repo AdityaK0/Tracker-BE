@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
     DEBUG: bool = True
+    SQL_ECHO: bool = False                     # log every SQL statement (noisy; for debugging queries only)
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000,http://localhost:5174"
     FRONTEND_URL: str = "http://localhost:5173"
 
@@ -52,6 +53,17 @@ class Settings(BaseSettings):
     AI_RATE_LIMIT_PER_MINUTE: int = 8
     AI_RATE_LIMIT_PER_DAY: int = 200
 
+    # Telegram bot (optional). Create a bot with @BotFather and paste its token.
+    TELEGRAM_BOT_TOKEN: str | None = None
+    TELEGRAM_BOT_USERNAME: str | None = None    # without "@"; looked up with getMe when unset
+    TELEGRAM_LINK_TTL_MINUTES: int = 10         # how long a "Connect Telegram" link stays valid
+    # How updates arrive: "polling" (the bot worker asks Telegram; works on localhost)
+    # or "webhook" (Telegram POSTs to TELEGRAM_WEBHOOK_URL; needs public HTTPS).
+    TELEGRAM_MODE: str = "polling"
+    TELEGRAM_WEBHOOK_URL: str | None = None     # e.g. https://yourdomain.com/telegram/webhook
+    TELEGRAM_WEBHOOK_SECRET: str | None = None  # sent back by Telegram in X-Telegram-Bot-Api-Secret-Token
+    TELEGRAM_POLL_TIMEOUT_SECONDS: int = 25
+
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",
         extra="ignore",
@@ -71,6 +83,14 @@ class Settings(BaseSettings):
             legacy_key=self.AI_API_KEY,
             legacy_model=self.AI_MODEL,
         )
+
+    @property
+    def telegram_enabled(self) -> bool:
+        return bool(self.TELEGRAM_BOT_TOKEN)
+
+    @property
+    def telegram_mode(self) -> str:
+        return (self.TELEGRAM_MODE or "polling").strip().lower()
 
     @property
     def ai_enabled(self) -> bool:

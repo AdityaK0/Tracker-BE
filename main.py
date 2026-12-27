@@ -17,6 +17,7 @@ from dashboard.api import dashboard_router
 from trash.api import trash_router
 from events.api import activity_router
 from ai.api import ai_router, tracker_ai_router
+from telegram_integration.api import telegram_router
 from utils.exceptions import AppException
 from middleware.request_logging import RequestLoggingMiddleware
 from middleware.security import SecurityHeadersMiddleware
@@ -108,3 +109,4 @@ app.include_router(trash_router)
 app.include_router(activity_router)
 app.include_router(ai_router)
 app.include_router(tracker_ai_router)
+app.include_router(telegram_router)

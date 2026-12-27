@@ -134,7 +134,9 @@ def create_check_in(
     db: Session = Depends(get_db),
     provider: AIProvider = Depends(get_ai_provider),
 ):
-    return conversation_out(CheckInService(db, provider).create(current_user.id, body.content))
+    return conversation_out(CheckInService(db, provider).create(
+        current_user.id, body.content, tracker_id=body.tracker_id, clarification=body.clarification,
+    ))
 
 
 @ai_router.post("/check-ins/{conversation_id}/proposals/{proposal_id}/apply", response_model=ApplyCheckInResponse)

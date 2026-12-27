@@ -41,20 +41,22 @@ logger = logging.getLogger(__name__)
 PURPOSE = ConversationPurpose.check_in.value
 KIND = ProposalKind.check_in.value
 TOOL = "propose_check_ins"
+CLARIFY_TOOL = "ask_clarification"
 
 
 # ── Today's habits, as the model sees them ───────────────────────────────────
 
-def today_context(db: Session, user_id: int, today: date | None = None) -> list[dict]:
-    """Every habit the user can check today, with its current state."""
+def today_context(db: Session, user_id: int, today: date | None = None, tracker_id: int | None = None) -> list[dict]:
+    """Every habit the user can check today (optionally in one tracker), with its current state."""
     today = today or date.today()
-    trackers = db.scalars(
-        select(Tracker).where(
-            Tracker.user_id == user_id, Tracker.is_active == True,  # noqa: E712
-            Tracker.start_date <= today, Tracker.end_date >= today,
-            Tracker.status != TrackerStatus.paused,
-        ).order_by(Tracker.id)
-    ).all()
+    q = select(Tracker).where(
+        Tracker.user_id == user_id, Tracker.is_active == True,  # noqa: E712
+        Tracker.start_date <= today, Tracker.end_date >= today,
+        Tracker.status != TrackerStatus.paused,
+    )
+    if tracker_id is not None:
+        q = q.where(Tracker.id == tracker_id)
+    trackers = db.scalars(q.order_by(Tracker.id)).all()
     context = []
     for t in trackers:
         day_index = (today - t.start_date).days
@@ -144,20 +146,64 @@ CHECK_IN_SCHEMA = {
 }
 
 
+class _ClarifyArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(..., min_length=1, max_length=200)
+    options: list[str] = Field(..., min_length=2, max_length=4)
+
+
+CLARIFY_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["question", "options"],
+    "properties": {
+        "question": {"type": "string", "description": "A short question, e.g. 'Which workout did you mean?'"},
+        "options": {
+            "type": "array", "items": {"type": "string"},
+            "description": "2-4 short answers the user can tap, naming the habit and tracker, e.g. 'Gym 45 min (Fitness)'. Add 'Both' when that makes sense.",
+        },
+    },
+}
+
+
 class CheckInToolset(Toolset):
-    def __init__(self, context: list[dict]):
+    def __init__(self, context: list[dict], allow_clarify: bool = True):
         self._trackers = {t["tracker_id"]: t for t in context}
         self._habits = {(t["tracker_id"], h["habit_id"]): h for t in context for h in t["habits"]}
+        self._allow_clarify = allow_clarify
 
     def specs(self) -> list[ToolSpec]:
-        return [ToolSpec(
+        specs = [ToolSpec(
             TOOL,
             "Propose today's check-ins from what the user said. The user reviews the list and applies it; "
             "nothing is saved until then.",
             CHECK_IN_SCHEMA,
         )]
+        if self._allow_clarify:
+            specs.append(ToolSpec(
+                CLARIFY_TOOL,
+                "Ask ONE short multiple-choice question when a phrase could mean different habits (e.g. 'did my "
+                "workout' with 'Gym' in one tracker and 'Yoga' in another). Not for the same habit in two trackers "
+                "(log both) and not when you can reasonably tell.",
+                CLARIFY_SCHEMA,
+            ))
+        return specs
 
     def execute(self, call: ToolCall) -> ToolOutcome:
+        if call.name == CLARIFY_TOOL and self._allow_clarify:
+            try:
+                args = _ClarifyArgs.model_validate(call.arguments or {})
+            except ValidationError as exc:
+                return _error(call, f"Invalid question: {describe_validation_error(exc)}")
+            payload = {
+                "summary": args.question.strip(),
+                "date": date.today().isoformat(),
+                "clarify": {"question": args.question.strip(), "options": [o.strip()[:80] for o in args.options if o.strip()]},
+                "updates": [], "notes": [], "unmatched": [],
+            }
+            return ToolOutcome(ToolResult(call.id, "Question shown to the user."), terminal=True, payload=payload)
+        if call.name != TOOL:
+            return _error(call, f"Unknown tool '{call.name}'.")
         try:
             args = _CheckInArgs.model_validate(call.arguments or {})
         except ValidationError as exc:
@@ -218,15 +264,25 @@ Rules:
 - If they say they skipped or failed a habit, include it with done false (check habits) or value 0 (count/duration habits).
 - Count/duration habits take value = today's new total in the habit's unit. If the user says "another 2 glasses", add to value_today. Convert units: "an hour" = 60 for a min habit, "half a litre" ≈ 2 glasses only if the unit makes that obvious; otherwise ask nothing and use your best reasonable reading.
 - Match loosely: "ran 5k" matches "Run" or "Exercise 30 min"; "meditated" matches "Meditate 10 min" (a duration habit: use the minutes they said, or the target if they just say they did it).
-- If something matches several trackers' habits, include each one.
+- If the SAME habit exists in several trackers (e.g. "Drink 5L water" in two trackers), include it in each one: one action counts everywhere.
+- If a phrase could mean DIFFERENT habits and you can't tell which, call {CLARIFY_TOOL} instead with a short question and tappable options. Use it rarely.
+- If the message includes "(Clarification: ...)", the user already answered your question: follow it and call {TOOL}.
 - If the user explains how the day went or why they skipped something, or asks you to note something, add a short day note for the relevant tracker in their voice (e.g. "Skipped gym: knee sore"). Otherwise leave notes empty.
 - Put anything they did that matches no habit in unmatched.
-- Always call {TOOL}, even if nothing matches (then updates is empty and unmatched explains). Write a one-sentence summary.
+- When the message describes their day, always call {TOOL}, even if nothing matches (then updates is empty and unmatched explains). Write a one-sentence summary.
 
 {UNTRUSTED_CONTENT_RULE}"""
 
 
-def system_prompt(context: list[dict], today: date) -> str:
+CHAT_RULES = f"""
+You are also the user's friendly habit-tracking chat companion (this is a chat app, e.g. Telegram):
+- If the message is NOT about what they did today (a greeting, a question, thanks, or something off-topic), don't call a tool: just reply in a short, warm message (1-3 sentences, plain text, no headings).
+- Questions about today's habits: answer from <today_habits>.
+- Off-topic requests (weather, news, coding, general knowledge): say kindly that you can only help with their habits and trackers here, then suggest something useful, e.g. telling you what they did today, /today, /new to create a tracker, or /trackers.
+- When the message does describe what they did, call {TOOL} as usual."""
+
+
+def system_prompt(context: list[dict], today: date, chat: bool = False) -> str:
     slim = [
         {
             "tracker_id": t["tracker_id"], "tracker": t["tracker"], "day": t["day"],
@@ -238,7 +294,7 @@ def system_prompt(context: list[dict], today: date) -> str:
         for t in context
     ]
     return "\n".join([
-        INSTRUCTIONS, "",
+        INSTRUCTIONS, CHAT_RULES if chat else "", "",
         f"Today is {today.isoformat()} ({today:%A}).",
         "<today_habits>", json.dumps(slim, ensure_ascii=False), "</today_habits>",
     ])
@@ -252,23 +308,42 @@ class CheckInService:
         self.repo = AIConversationRepository(db)
         self._provider = provider
 
-    def create(self, user_id: int, text: str) -> AIConversation:
+    def create(self, user_id: int, text: str, *, tracker_id: int | None = None,
+               clarification: str | None = None, chat: bool = False) -> AIConversation:
+        """Run one check-in. `tracker_id` limits it to one tracker; `clarification` answers a question
+        the model asked about the same text. With `chat=True` (Telegram) the model may simply reply
+        in text to greetings, questions and off-topic messages; the conversation then has no proposal."""
         if self._provider is None:
             raise AppException("The AI assistant isn't set up on this server.", 503, "AI_NOT_CONFIGURED")
         today = date.today()
-        context = today_context(self.db, user_id, today)
+        context = today_context(self.db, user_id, today, tracker_id=tracker_id)
         if not context:
             raise AppException("You have no trackers running today to check in to.", 409, "NO_TRACKERS_TODAY")
         enforce_ai_rate_limit(self.db, user_id)
 
-        turn = AIService(self._provider).generate_structured_output(
-            system_prompt(context, today), [ChatMessage("user", text=text)], CheckInToolset(context), TOOL,
-        )
-        payload = turn.outcome.payload
+        message = f"{text}\n(Clarification: {clarification[:200]})" if clarification else text
+        service = AIService(self._provider)
+        toolset = CheckInToolset(context, allow_clarify=not clarification)
+        prompt = system_prompt(context, today, chat=chat)
+        if chat:
+            turn = service.generate_response(prompt, [ChatMessage("user", text=message)], toolset)
+        else:
+            turn = service.generate_structured_output(prompt, [ChatMessage("user", text=message)], toolset, TOOL)
+        if turn.outcome is None:                       # chat mode: a plain reply, nothing to log
+            conversation = AIConversation(
+                user_id=user_id, purpose=PURPOSE, status=ConversationStatus.active.value, title=text[:200],
+            )
+            conversation.messages.append(AIMessage(role="user", content=message))
+            conversation.messages.append(AIMessage(
+                role="assistant", content=(turn.text or "🙂")[:4000], model=turn.model,
+                input_tokens=turn.input_tokens, output_tokens=turn.output_tokens,
+            ))
+            return self.repo.add(conversation)
+        payload = {**turn.outcome.payload, "text": text[:2000]}
         conversation = AIConversation(
             user_id=user_id, purpose=PURPOSE, status=ConversationStatus.active.value, title=text[:200],
         )
-        conversation.messages.append(AIMessage(role="user", content=text))
+        conversation.messages.append(AIMessage(role="user", content=message))
         assistant = AIMessage(
             role="assistant", content=payload["summary"], tool_calls=turn.tool_calls or None,
             model=turn.model, input_tokens=turn.input_tokens, output_tokens=turn.output_tokens,
@@ -301,6 +376,8 @@ class CheckInService:
         payload = proposal.payload
         if payload.get("date") != date.today().isoformat():
             raise AppException("This check-in was for another day. Check in again.", 409, "PROPOSAL_STALE")
+        if payload.get("clarify"):
+            raise AppException("Answer the question first.", 409, "CHECK_IN_NEEDS_ANSWER")
 
         service = TrackerService(self.db)
         applied, failed = [], []
@@ -335,6 +412,36 @@ class CheckInService:
         self.db.commit()
         self.db.refresh(conversation)
         return {"conversation": conversation, "applied": applied, "failed": failed, "notes_saved": notes_saved}
+
+    def conversation_for_proposal(self, user_id: int, proposal_id: int) -> int:
+        """The check-in conversation a proposal belongs to (ownership checked)."""
+        conversation_id = self.db.scalar(
+            select(AIProposal.conversation_id)
+            .join(AIConversation, AIConversation.id == AIProposal.conversation_id)
+            .where(AIProposal.id == proposal_id, AIConversation.user_id == user_id, AIConversation.purpose == PURPOSE)
+        )
+        if conversation_id is None:
+            raise AppException("Check-in not found", 404, "PROPOSAL_NOT_FOUND")
+        return conversation_id
+
+    def set_excluded(self, user_id: int, proposal_id: int, excluded: list[int] | None = None,
+                     excluded_notes: list[int] | None = None) -> AIProposal:
+        """Remember which items the user unticked (used by the Telegram buttons)."""
+        conversation, proposal = self._pending(user_id, self.conversation_for_proposal(user_id, proposal_id), proposal_id)
+        payload = dict(proposal.payload)
+        if excluded is not None:
+            payload["excluded"] = sorted(set(excluded))
+        if excluded_notes is not None:
+            payload["excluded_notes"] = sorted(set(excluded_notes))
+        proposal.payload = payload
+        self.db.commit()
+        self.db.refresh(proposal)
+        return proposal
+
+    def get_proposal(self, user_id: int, proposal_id: int) -> AIProposal:
+        conversation_id = self.conversation_for_proposal(user_id, proposal_id)
+        conversation = self.repo.get_owned(conversation_id, user_id, PURPOSE)
+        return next(p for p in conversation.proposals if p.id == proposal_id)
 
     def dismiss(self, user_id: int, conversation_id: int, proposal_id: int) -> AIConversation:
         conversation, proposal = self._pending(user_id, conversation_id, proposal_id)
